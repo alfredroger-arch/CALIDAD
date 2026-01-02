@@ -1,0 +1,476 @@
+function importarCSVDesdeCarpeta() {
+  // IDs de origen y destino
+  const ID_CARPETA_CSV = '17RfxtXxQk8EsQAly6dLiE3vvNyx5joET';
+  const ID_LIBRO_DESTINO = '11TmSWtF0nbUQQxmhKLlWyVhZ5k0xNez10sKpOXHDJGg';
+  const NOMBRE_HOJA = 'BASE';
+  
+  try {
+    console.time('TiempoTotalProceso');
+    console.log('🔍 Buscando archivo CSV...');
+    
+    // 1. Obtener el archivo CSV de la carpeta
+    const carpeta = DriveApp.getFolderById(ID_CARPETA_CSV);
+    const archivos = carpeta.getFiles();
+    let archivoCSV = null;
+    
+    while (archivos.hasNext()) {
+      const archivo = archivos.next();
+      if (archivo.getName().toLowerCase().endsWith('.csv')) {
+        archivoCSV = archivo;
+        break;
+      }
+    }
+    
+    if (!archivoCSV) {
+      throw new Error('No se encontraron archivos CSV en la carpeta especificada');
+    }
+    
+    const nombreArchivo = archivoCSV.getName();
+    console.log(`📄 Procesando archivo: ${nombreArchivo}`);
+    
+    // 2. Convertir CSV a array de datos usando separador ";"
+    console.time('ParsearCSV');
+    const contenidoCSV = archivoCSV.getBlob().getDataAsString('UTF-8');
+    const todosLosDatos = parsearCSVConPuntoYComa(contenidoCSV);
+    console.timeEnd('ParsearCSV');
+    
+    if (todosLosDatos.length === 0) {
+      throw new Error('El archivo CSV está vacío o no contiene datos válidos');
+    }
+    
+    // Omitir la primera fila (cabeceras del CSV)
+    const datosCSV = todosLosDatos.length > 1 ? todosLosDatos.slice(1) : [];
+    
+    if (datosCSV.length === 0) {
+      console.log('⚠️ El CSV solo contiene cabeceras, no hay datos para importar');
+      return 'No hay datos para importar (solo cabeceras en el CSV)';
+    }
+    
+    // 3. Convertir solo valores netamente numéricos y porcentajes
+    console.time('ConvertirDatos');
+    const datosConvertidos = convertirSoloNumerosYPorcentajes(datosCSV);
+    console.timeEnd('ConvertirDatos');
+    
+    // 4. Acceder al libro de destino
+    console.time('AccederLibroDestino');
+    const libroDestino = SpreadsheetApp.openById(ID_LIBRO_DESTINO);
+    const hojaDestino = libroDestino.getSheetByName(NOMBRE_HOJA);
+    
+    if (!hojaDestino) {
+      throw new Error(`No se encontró la hoja "${NOMBRE_HOJA}" en el libro destino`);
+    }
+    console.timeEnd('AccederLibroDestino');
+    
+    // 5. Limpiar datos existentes desde la fila 2
+    console.time('LimpiarDatos');
+    const ultimaFila = hojaDestino.getLastRow();
+    
+    if (ultimaFila > 1) {
+      const rangoALimpiar = hojaDestino.getRange(2, 1, ultimaFila - 1, hojaDestino.getLastColumn());
+      rangoALimpiar.clearContent();
+    }
+    console.timeEnd('LimpiarDatos');
+    
+    // 6. Insertar nuevos datos desde la fila 2
+    console.time('InsertarDatos');
+    const numFilas = datosConvertidos.datos.length;
+    const numColumnas = datosConvertidos.datos[0].length;
+    
+    if (hojaDestino.getMaxColumns() < numColumnas) {
+      hojaDestino.insertColumnsAfter(hojaDestino.getLastColumn(), numColumnas - hojaDestino.getLastColumn());
+    }
+    
+    const rangoDestino = hojaDestino.getRange(2, 1, numFilas, numColumnas);
+    rangoDestino.setValues(datosConvertidos.datos);
+    console.timeEnd('InsertarDatos');
+    
+    // 7. Aplicar formatos específicos a columnas que tienen números/porcentajes
+    console.time('AplicarFormatos');
+    aplicarFormatosNumericos(hojaDestino, datosConvertidos.columnasNumericas, datosConvertidos.columnasPorcentajes, numFilas);
+    console.timeEnd('AplicarFormatos');
+    
+    // 8. Ajustar automáticamente el ancho de las columnas
+    console.time('AjustarColumnas');
+    hojaDestino.autoResizeColumns(1, numColumnas);
+    console.timeEnd('AjustarColumnas');
+    
+    // 9. Registrar éxito
+    console.timeEnd('TiempoTotalProceso');
+    console.log(`✅ Proceso completado:
+      • Archivo: ${nombreArchivo}
+      • Filas importadas: ${numFilas}
+      • Columnas: ${numColumnas}
+      • Columnas con números: ${datosConvertidos.columnasNumericas.length}
+      • Columnas con porcentajes: ${datosConvertidos.columnasPorcentajes.length}
+      • Valores numéricos convertidos: ${datosConvertidos.contadores.numeros}
+      • Porcentajes convertidos: ${datosConvertidos.contadores.porcentajes}`);
+    
+    return `Importación exitosa: ${numFilas} filas importadas`;
+    
+  } catch (error) {
+    console.error('❌ Error en el proceso:', error.toString());
+    throw error;
+  }
+}
+
+// Función para convertir solo valores netamente numéricos y porcentajes
+function convertirSoloNumerosYPorcentajes(datosCSV) {
+  if (datosCSV.length === 0) {
+    return {
+      datos: [],
+      columnasNumericas: [],
+      columnasPorcentajes: [],
+      contadores: { numeros: 0, porcentajes: 0 }
+    };
+  }
+  
+  const numFilas = datosCSV.length;
+  const numColumnas = datosCSV[0].length;
+  const datosConvertidos = [];
+  
+  // Arrays para rastrear qué columnas tienen números o porcentajes
+  const columnasNumericas = new Array(numColumnas).fill(false);
+  const columnasPorcentajes = new Array(numColumnas).fill(false);
+  const contadores = { numeros: 0, porcentajes: 0 };
+  
+  // Primero, analizar columnas para detectar patrones
+  console.log(`🔍 Analizando ${numColumnas} columnas para valores numéricos...`);
+  
+  for (let col = 0; col < numColumnas; col++) {
+    let tieneNumeros = false;
+    let tienePorcentajes = false;
+    let muestraNumeros = 0;
+    
+    // Analizar primeras 50 filas para determinar el tipo de columna
+    const muestras = Math.min(numFilas, 50);
+    
+    for (let fila = 0; fila < muestras; fila++) {
+      const valor = datosCSV[fila][col];
+      if (valor === null || valor === undefined || valor.toString().trim() === '') {
+        continue;
+      }
+      
+      const valorStr = valor.toString().trim();
+      
+      // Verificar si es porcentaje neto (solo números y %)
+      if (esPorcentajeNeto(valorStr)) {
+        tienePorcentajes = true;
+        muestraNumeros++;
+      }
+      // Verificar si es número neto (solo números, puntos, comas, signos)
+      else if (esNumeroNeto(valorStr)) {
+        tieneNumeros = true;
+        muestraNumeros++;
+      }
+    }
+    
+    // Si más del 70% de las muestras son números/porcentajes, marcar la columna
+    if (muestraNumeros / muestras > 0.7) {
+      if (tienePorcentajes) {
+        columnasPorcentajes[col] = true;
+        console.log(`   Columna ${col + 1}: Detectada como porcentajes`);
+      } else if (tieneNumeros) {
+        columnasNumericas[col] = true;
+        console.log(`   Columna ${col + 1}: Detectada como numérica`);
+      }
+    }
+  }
+  
+  // Ahora convertir los datos
+  console.log('🔄 Convirtiendo valores numéricos y porcentajes...');
+  
+  for (let fila = 0; fila < numFilas; fila++) {
+    const filaConvertida = [];
+    
+    for (let col = 0; col < numColumnas; col++) {
+      let valor = datosCSV[fila][col];
+      
+      if (valor !== null && valor !== undefined && valor.toString().trim() !== '') {
+        const valorStr = valor.toString().trim();
+        
+        // Solo convertir si la columna fue marcada como numérica o de porcentajes
+        if (columnasPorcentajes[col] && esPorcentajeNeto(valorStr)) {
+          const valorConvertido = convertirPorcentaje(valorStr);
+          if (valorConvertido !== null) {
+            valor = valorConvertido;
+            contadores.porcentajes++;
+          }
+        } 
+        else if (columnasNumericas[col] && esNumeroNeto(valorStr)) {
+          const valorConvertido = convertirNumero(valorStr);
+          if (valorConvertido !== null) {
+            valor = valorConvertido;
+            contadores.numeros++;
+          }
+        }
+        // Si no es netamente numérico, mantener como texto
+      } else {
+        valor = '';
+      }
+      
+      filaConvertida.push(valor);
+    }
+    
+    datosConvertidos.push(filaConvertida);
+  }
+  
+  return {
+    datos: datosConvertidos,
+    columnasNumericas: columnasNumericas.map((esNumerica, index) => esNumerica ? index : -1).filter(index => index !== -1),
+    columnasPorcentajes: columnasPorcentajes.map((esPorcentaje, index) => esPorcentaje ? index : -1).filter(index => index !== -1),
+    contadores: contadores
+  };
+}
+
+// Función para verificar si un valor es netamente un porcentaje
+function esPorcentajeNeto(valorStr) {
+  if (!valorStr) return false;
+  
+  // Patrón: puede tener números, puntos, comas, espacios y un % al final
+  const patronPorcentaje = /^[-+]?\d{1,3}(?:\.\d{3})*(?:,\d+)?\s*%$|^[-+]?\d{1,3}(?:,\d{3})*(?:\.\d+)?\s*%$/;
+  
+  // También aceptar formato simple: 82%
+  const patronSimple = /^[-+]?\d+(?:[.,]\d+)?\s*%$/;
+  
+  return patronPorcentaje.test(valorStr) || patronSimple.test(valorStr);
+}
+
+// Función para verificar si un valor es netamente un número
+function esNumeroNeto(valorStr) {
+  if (!valorStr) return false;
+  
+  // Patrones para números netos (no texto con números)
+  const patrones = [
+    /^[-+]?\d{1,3}(?:\.\d{3})*(?:,\d+)?$/,      // 1.000,50 o 1,000.50
+    /^[-+]?\d{1,3}(?:,\d{3})*(?:\.\d+)?$/,      // 1,000.50 o 1.000,50
+    /^[-+]?\d+(?:[.,]\d+)?$/,                   // 42.21 o 42,21
+    /^[-+]?\d+$/,                               // 42
+    /^[-+]?\d+[.,]\d+$/,                        // 42.21 o 42,21 (exacto)
+    /^[-+]?\d+[.,]\d+[.,]\d+$/                  // Para números con formato incorrecto pero aún numéricos
+  ];
+  
+  // Verificar contra todos los patrones
+  for (const patron of patrones) {
+    if (patron.test(valorStr)) {
+      // Verificar adicionalmente que no contenga letras
+      const tieneLetras = /[a-zA-Z]/.test(valorStr.replace(/[.,-]/g, ''));
+      return !tieneLetras;
+    }
+  }
+  
+  return false;
+}
+
+// Función para convertir porcentaje a número decimal
+function convertirPorcentaje(valorStr) {
+  try {
+    // Remover el símbolo % y espacios
+    let valorLimpio = valorStr.replace(/%/g, '').trim();
+    
+    // Determinar si usa punto o coma como separador decimal
+    const tieneComa = valorLimpio.includes(',');
+    const tienePunto = valorLimpio.includes('.');
+    
+    if (tieneComa && tienePunto) {
+      // Si tiene ambos, el último es el decimal
+      const ultimaComa = valorLimpio.lastIndexOf(',');
+      const ultimoPunto = valorLimpio.lastIndexOf('.');
+      if (ultimaComa > ultimoPunto) {
+        // Coma es el decimal, punto es separador de miles
+        valorLimpio = valorLimpio.replace(/\./g, '').replace(',', '.');
+      } else {
+        // Punto es el decimal, coma es separador de miles
+        valorLimpio = valorLimpio.replace(/,/g, '').replace('.', ',');
+      }
+    } else if (tieneComa) {
+      // Coma como decimal, verificar si es separador de miles
+      const partes = valorLimpio.split(',');
+      if (partes.length > 2) {
+        // Múltiples comas, la última es decimal
+        const parteEntera = partes.slice(0, -1).join('');
+        const parteDecimal = partes[partes.length - 1];
+        valorLimpio = parteEntera + '.' + parteDecimal;
+      } else if (partes[0].length > 3) {
+        // Probablemente punto como separador de miles ausente
+        valorLimpio = valorLimpio.replace(',', '.');
+      } else {
+        // Coma como decimal simple
+        valorLimpio = valorLimpio.replace(',', '.');
+      }
+    } else if (tienePunto) {
+      // Punto como decimal, verificar si es separador de miles
+      const partes = valorLimpio.split('.');
+      if (partes.length > 2) {
+        // Múltiples puntos, el último es decimal
+        const parteEntera = partes.slice(0, -1).join('');
+        const parteDecimal = partes[partes.length - 1];
+        valorLimpio = parteEntera + '.' + parteDecimal;
+      }
+      // Ya tiene punto como decimal, dejar así
+    }
+    
+    // Convertir a número y dividir por 100
+    const numero = parseFloat(valorLimpio);
+    if (!isNaN(numero)) {
+      return numero / 100; // 82% → 0.82
+    }
+  } catch (error) {
+    console.warn(`Error convirtiendo porcentaje "${valorStr}":`, error);
+  }
+  
+  return null;
+}
+
+// Función para convertir número a formato numérico
+function convertirNumero(valorStr) {
+  try {
+    // Determinar si usa punto o coma como separador decimal
+    const tieneComa = valorStr.includes(',');
+    const tienePunto = valorStr.includes('.');
+    
+    let valorLimpio = valorStr;
+    
+    if (tieneComa && tienePunto) {
+      // Si tiene ambos, determinar cuál es el decimal
+      const ultimaComa = valorStr.lastIndexOf(',');
+      const ultimoPunto = valorStr.lastIndexOf('.');
+      
+      if (ultimaComa > ultimoPunto) {
+        // Coma es decimal, punto es separador de miles
+        valorLimpio = valorStr.replace(/\./g, '').replace(',', '.');
+      } else {
+        // Punto es decimal, coma es separador de miles
+        valorLimpio = valorStr.replace(/,/g, '').replace('.', ',');
+      }
+    } else if (tieneComa) {
+      // Solo tiene coma, verificar si es decimal o separador de miles
+      const partes = valorStr.split(',');
+      if (partes.length === 2 && partes[1].length <= 3) {
+        // Formato europeo: 1.234,56 → 1234.56
+        valorLimpio = valorStr.replace(/\./g, '').replace(',', '.');
+      } else if (partes.length > 2) {
+        // Múltiples comas, probablemente formato incorrecto
+        const parteEntera = partes.slice(0, -1).join('');
+        const parteDecimal = partes[partes.length - 1];
+        valorLimpio = parteEntera + '.' + parteDecimal;
+      } else {
+        // Coma como decimal simple
+        valorLimpio = valorStr.replace(',', '.');
+      }
+    } else if (tienePunto) {
+      // Solo tiene punto, verificar si es decimal o separador de miles
+      const partes = valorStr.split('.');
+      if (partes.length > 2) {
+        // Múltiples puntos, probablemente separador de miles
+        const parteEntera = partes.slice(0, -1).join('');
+        const parteDecimal = partes[partes.length - 1];
+        valorLimpio = parteEntera + '.' + parteDecimal;
+      }
+      // Ya tiene punto como decimal, dejar así
+    }
+    
+    // Convertir a número
+    const numero = parseFloat(valorLimpio);
+    if (!isNaN(numero)) {
+      return numero;
+    }
+  } catch (error) {
+    console.warn(`Error convirtiendo número "${valorStr}":`, error);
+  }
+  
+  return null;
+}
+
+// Función para aplicar formatos solo a columnas numéricas y de porcentajes
+function aplicarFormatosNumericos(hoja, columnasNumericas, columnasPorcentajes, numFilas) {
+  console.log(`🎨 Aplicando formatos a ${columnasNumericas.length} columnas numéricas y ${columnasPorcentajes.length} columnas de porcentajes...`);
+  
+  // Aplicar formato de porcentaje
+  for (const col of columnasPorcentajes) {
+    try {
+      const rangoColumna = hoja.getRange(2, col + 1, numFilas, 1);
+      rangoColumna.setNumberFormat('0.00%');
+      console.log(`   Columna ${col + 1}: Formato porcentaje aplicado`);
+    } catch (error) {
+      console.warn(`Error aplicando formato a columna ${col + 1}:`, error.message);
+    }
+  }
+  
+  // Aplicar formato numérico
+  for (const col of columnasNumericas) {
+    try {
+      const rangoColumna = hoja.getRange(2, col + 1, numFilas, 1);
+      // Formato con separador de miles y 2 decimales
+      rangoColumna.setNumberFormat('#,##0.00');
+      console.log(`   Columna ${col + 1}: Formato numérico aplicado`);
+    } catch (error) {
+      console.warn(`Error aplicando formato a columna ${col + 1}:`, error.message);
+    }
+  }
+}
+
+// Función específica para CSV con separador punto y coma (sin cambios)
+function parsearCSVConPuntoYComa(csvString) {
+  const resultados = [];
+  let filaActual = [];
+  let valorActual = '';
+  let dentroDeComillas = false;
+  
+  for (let i = 0; i < csvString.length; i++) {
+    const caracter = csvString[i];
+    const siguienteCaracter = i + 1 < csvString.length ? csvString[i + 1] : '';
+    
+    if (caracter === '"') {
+      if (dentroDeComillas && siguienteCaracter === '"') {
+        // Comilla escapada dentro de comillas
+        valorActual += '"';
+        i++; // Saltar la siguiente comilla
+      } else {
+        // Inicio o fin de campo entre comillas
+        dentroDeComillas = !dentroDeComillas;
+      }
+    } else if (caracter === ';' && !dentroDeComillas) {
+      // Separador de campo (punto y coma)
+      filaActual.push(valorActual);
+      valorActual = '';
+    } else if (caracter === '\n' && !dentroDeComillas) {
+      // Fin de línea (UNIX style)
+      filaActual.push(valorActual);
+      resultados.push(filaActual);
+      filaActual = [];
+      valorActual = '';
+    } else if (caracter === '\r') {
+      // Manejo de retorno de carro
+      if (siguienteCaracter === '\n' && !dentroDeComillas) {
+        // Windows style (\r\n)
+        filaActual.push(valorActual);
+        resultados.push(filaActual);
+        filaActual = [];
+        valorActual = '';
+        i++; // Saltar el \n
+      } else if (!dentroDeComillas) {
+        // Mac style (\r solo)
+        filaActual.push(valorActual);
+        resultados.push(filaActual);
+        filaActual = [];
+        valorActual = '';
+      }
+    } else {
+      valorActual += caracter;
+    }
+  }
+  
+  // Añadir la última fila si hay datos pendientes
+  if (valorActual !== '' || filaActual.length > 0) {
+    filaActual.push(valorActual);
+    resultados.push(filaActual);
+  }
+  
+  // Filtrar filas vacías y trimear valores
+  const resultadoFinal = resultados
+    .filter(fila => fila.length > 0 && !fila.every(celda => celda === ''))
+    .map(fila => fila.map(celda => celda.trim()));
+  
+  console.log(`✓ CSV parseado: ${resultadoFinal.length} filas encontradas`);
+  return resultadoFinal;
+}
