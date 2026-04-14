@@ -1,0 +1,375 @@
+/**
+ * SCRIPT PARA IMPORTAR CSV CON SOPORTE PARA GID (OPCIONAL)
+ * PERMITE EXTRAER LA INFORMACIÓN DESDE UNA FILA ESPECIFICA
+ * Si el GID está vacío, usa la hoja por defecto
+ */
+
+const CONFIG = {
+  // URL del CSV (sin gid ni output=csv)
+  urlBase: 'https://docs.google.com/spreadsheets/d/e/2PACX-1vThzy-p5TQS6J079StkQvyJ3Yv7C699Q766WCRInhR0Lo1Q_k1AKLl_w227sD_zoTgEL_7zI5txYY8p/pub',
+  
+  // GID de la hoja (dejar "" para usar la hoja por defecto)
+  gid: '1674982602',  // 👈 Aquí pones el GID cuando lo necesites, ej: '1746157367'
+  
+  // Libro destino
+  idLibroDestino: '149rCjLsd10InpIOt4n8fWjhXXo3QQUPbj8EZpABxzY0',
+  nombreHojaDestino: 'BASE',
+  
+  // CONFIGURACIÓN DE FILAS
+  filaCabeceras: 1,        // Las cabeceras están en la fila 1
+  filaInicioDatos: 973,   // Empezar a importar desde la fila definida
+  
+  // Columnas a excluir (opcional)
+  columnasAExcluir: [],
+  
+  // Límite de filas (0 = hasta el final)
+  maxFilas: 0
+};
+
+/**
+ * CONSTRUIR LA URL COMPLETA CON O SIN GID
+ */
+function construirUrlCSV() {
+  let url = CONFIG.urlBase + '?output=csv';
+  
+  if (CONFIG.gid && CONFIG.gid !== '') {
+    url += '&gid=' + CONFIG.gid;
+    console.log(`📌 Usando GID: ${CONFIG.gid}`);
+  } else {
+    console.log(`📌 Usando hoja por defecto (sin GID)`);
+  }
+  
+  return url;
+}
+
+function importarDatosCSV() {
+  try {
+    console.time('Tiempo total');
+    
+    const urlCSV = construirUrlCSV();
+    
+    console.log('🚀 IMPORTACIÓN DESDE FILA 9000');
+    console.log('================================');
+    console.log(`📡 URL: ${urlCSV}`);
+    console.log(`📚 Destino: ${CONFIG.idLibroDestino}`);
+    console.log(`📌 Cabeceras en fila: ${CONFIG.filaCabeceras}`);
+    console.log(`📌 Inicio datos desde fila: ${CONFIG.filaInicioDatos}`);
+    
+    // 1. DESCARGAR CSV
+    console.log('\n1️⃣ DESCARGANDO CSV...');
+    const respuesta = UrlFetchApp.fetch(urlCSV, {
+      muteHttpExceptions: true,
+      timeout: 180000
+    });
+    
+    if (respuesta.getResponseCode() !== 200) {
+      throw new Error(`Error HTTP ${respuesta.getResponseCode()}`);
+    }
+    
+    const csvContent = respuesta.getContentText();
+    
+    if (csvContent.includes('<!DOCTYPE html>')) {
+      throw new Error('La URL devuelve HTML. Verifica que la URL sea correcta');
+    }
+    
+    console.log(`✅ Descargado: ${(csvContent.length / 1024 / 1024).toFixed(2)} MB`);
+    
+    // 2. PARSEAR CSV COMPLETO
+    console.log('\n2️⃣ PROCESANDO CSV...');
+    const todasLasFilas = parseCSVCompleto(csvContent);
+    
+    console.log(`📊 Total filas en CSV: ${todasLasFilas.length}`);
+    console.log(`   • Fila 1 (índice 0): Cabeceras`);
+    console.log(`   • Filas 2 a ${todasLasFilas.length}: Datos (${todasLasFilas.length - 1} registros)`);
+    
+    if (todasLasFilas.length === 0) {
+      throw new Error('No se pudieron parsear datos');
+    }
+    
+    // 3. OBTENER CABECERAS (fila 1)
+    const cabeceras = todasLasFilas[0];
+    console.log(`📋 Cabeceras: ${cabeceras.length} columnas`);
+    
+    // Mostrar primeras cabeceras
+    console.log('\n📋 PRIMERAS 15 CABECERAS:');
+    cabeceras.slice(0, 15).forEach((c, i) => {
+      console.log(`   ${i+1}. "${c}"`);
+    });
+    
+    // 4. VERIFICAR FILA DE INICIO
+    const indiceInicioDatos = CONFIG.filaInicioDatos - 1;
+    
+    if (indiceInicioDatos >= todasLasFilas.length) {
+      throw new Error(`La fila de inicio (${CONFIG.filaInicioDatos}) es mayor que el total de filas (${todasLasFilas.length})`);
+    }
+    
+    if (indiceInicioDatos < 1) {
+      throw new Error(`La fila de inicio debe ser mayor a 1 (la fila 1 es cabecera). Actual: ${CONFIG.filaInicioDatos}`);
+    }
+    
+    // Calcular cuántas filas hay desde el inicio hasta el final
+    let filasDisponibles = todasLasFilas.length - indiceInicioDatos;
+    if (CONFIG.maxFilas > 0 && filasDisponibles > CONFIG.maxFilas) {
+      filasDisponibles = CONFIG.maxFilas;
+      console.log(`⚠️ Limitando a ${CONFIG.maxFilas} filas`);
+    }
+    
+    const ultimoIndice = indiceInicioDatos + filasDisponibles - 1;
+    const ultimaFilaCSV = ultimoIndice + 1;
+    
+    console.log(`\n📊 IMPORTANDO:`);
+    console.log(`   • Desde fila CSV: ${CONFIG.filaInicioDatos} (índice ${indiceInicioDatos})`);
+    console.log(`   • Hasta fila CSV: ${ultimaFilaCSV} (índice ${ultimoIndice})`);
+    console.log(`   • Total filas a importar: ${filasDisponibles}`);
+    
+    // 5. EXTRAER SOLO LAS FILAS DESDE EL INICIO
+    console.log('\n3️⃣ EXTRAYENDO DATOS...');
+    const datos = [];
+    
+    for (let i = 0; i < filasDisponibles; i++) {
+      const filaOriginal = todasLasFilas[indiceInicioDatos + i];
+      let filaProcesada = [...filaOriginal];
+      
+      while (filaProcesada.length < cabeceras.length) filaProcesada.push('');
+      if (filaProcesada.length > cabeceras.length) filaProcesada.length = cabeceras.length;
+      
+      datos.push(filaProcesada);
+      
+      if ((i + 1) % 2000 === 0) {
+        console.log(`   📈 Extraídas ${i + 1} de ${filasDisponibles} filas`);
+      }
+    }
+    
+    console.log(`✅ Datos extraídos: ${datos.length} filas`);
+    
+    // 6. ESCRIBIR EN DESTINO
+    console.log('\n4️⃣ ESCRIBIENDO EN LIBRO DESTINO...');
+    
+    const ss = SpreadsheetApp.openById(CONFIG.idLibroDestino);
+    let sheet = ss.getSheetByName(CONFIG.nombreHojaDestino);
+    if (!sheet) {
+      sheet = ss.insertSheet(CONFIG.nombreHojaDestino);
+      console.log(`📄 Hoja "${CONFIG.nombreHojaDestino}" creada`);
+    }
+    
+    sheet.clear();
+    
+    sheet.getRange(1, 1, 1, cabeceras.length)
+         .setValues([cabeceras])
+         .setFontWeight('bold')
+         .setBackground('#e8f0fe');
+    
+    if (datos.length > 0) {
+      const LOTE = 1000;
+      const totalLotes = Math.ceil(datos.length / LOTE);
+      
+      for (let l = 0; l < totalLotes; l++) {
+        const inicio = l * LOTE;
+        const fin = Math.min(inicio + LOTE, datos.length);
+        const lote = datos.slice(inicio, fin);
+        
+        sheet.getRange(inicio + 2, 1, lote.length, cabeceras.length)
+             .setValues(lote);
+        
+        const porcentaje = Math.round(((l + 1) / totalLotes) * 100);
+        console.log(`   📝 ${porcentaje}% - Lote ${l + 1}/${totalLotes}`);
+        
+        if (l < totalLotes - 1) Utilities.sleep(100);
+      }
+    }
+    
+    sheet.setFrozenRows(1);
+    
+    console.timeEnd('Tiempo total');
+    
+    console.log('\n🎉 IMPORTACIÓN COMPLETADA');
+    console.log('====================================');
+    console.log(`   • Filas importadas: ${datos.length}`);
+    console.log(`   • Desde fila CSV: ${CONFIG.filaInicioDatos}`);
+    console.log(`   • Hasta fila CSV: ${CONFIG.filaInicioDatos + datos.length - 1}`);
+    console.log(`   • Columnas: ${cabeceras.length}`);
+    console.log(`   • Destino: ${CONFIG.nombreHojaDestino}`);
+    
+    return {
+      success: true,
+      filas: datos.length,
+      desde: CONFIG.filaInicioDatos,
+      hasta: CONFIG.filaInicioDatos + datos.length - 1,
+      columnas: cabeceras.length
+    };
+    
+  } catch (error) {
+    console.error('❌ ERROR:', error.message);
+    console.error('Stack:', error.stack);
+    throw error;
+  }
+}
+
+function analizarEstructura() {
+  try {
+    const urlCSV = construirUrlCSV();
+    
+    console.log('🔍 ANALIZANDO ESTRUCTURA DEL CSV\n');
+    console.log(`📡 URL: ${urlCSV}\n`);
+    
+    const respuesta = UrlFetchApp.fetch(urlCSV);
+    const contenido = respuesta.getContentText();
+    const filas = parseCSVCompleto(contenido);
+    
+    console.log(`📊 TOTAL FILAS: ${filas.length}`);
+    console.log(`📊 TOTAL COLUMNAS: ${filas[0]?.length || 0}\n`);
+    
+    console.log('📋 CABECERAS (fila 1):');
+    console.log('=====================');
+    filas[0].forEach((cab, i) => {
+      console.log(`   ${i+1}. "${cab}"`);
+    });
+    
+    console.log(`\n📊 RANGO DE DATOS:`);
+    console.log(`   • Desde fila: 2 (índice 1)`);
+    console.log(`   • Hasta fila: ${filas.length} (índice ${filas.length - 1})`);
+    console.log(`   • Total registros: ${filas.length - 1}`);
+    
+    console.log(`\n📊 IMPORTACIÓN CONFIGURADA:`);
+    console.log(`   • Desde fila: ${CONFIG.filaInicioDatos}`);
+    console.log(`   • Hasta fila: ${filas.length}`);
+    console.log(`   • Total a importar: ${filas.length - CONFIG.filaInicioDatos + 1}`);
+    
+    if (CONFIG.filaInicioDatos <= filas.length) {
+      console.log(`\n🔍 MUESTRA DE FILA ${CONFIG.filaInicioDatos}:`);
+      const filaMuestra = filas[CONFIG.filaInicioDatos - 1];
+      filaMuestra.slice(0, 10).forEach((valor, idx) => {
+        const truncado = valor.length > 50 ? valor.substring(0, 50) + '...' : valor;
+        console.log(`   Col ${idx+1}: "${truncado}"`);
+      });
+    } else {
+      console.log(`\n❌ ERROR: La fila ${CONFIG.filaInicioDatos} no existe. Máximo: ${filas.length}`);
+    }
+    
+    return filas;
+    
+  } catch (error) {
+    console.error('❌ Error:', error.message);
+  }
+}
+
+function importarPrueba() {
+  try {
+    const urlCSV = construirUrlCSV();
+    
+    console.log('🧪 IMPORTACIÓN DE PRUEBA (100 filas desde fila 9000)\n');
+    console.log(`📡 URL: ${urlCSV}\n`);
+    
+    const respuesta = UrlFetchApp.fetch(urlCSV);
+    const contenido = respuesta.getContentText();
+    const todasLasFilas = parseCSVCompleto(contenido);
+    
+    const cabeceras = todasLasFilas[0];
+    const indiceInicio = CONFIG.filaInicioDatos - 1;
+    const datosPrueba = todasLasFilas.slice(indiceInicio, indiceInicio + 100);
+    
+    console.log(`📊 Prueba: ${datosPrueba.length} filas, ${cabeceras.length} columnas`);
+    console.log(`   • Desde fila: ${CONFIG.filaInicioDatos}`);
+    console.log(`   • Hasta fila: ${CONFIG.filaInicioDatos + datosPrueba.length - 1}`);
+    
+    const ss = SpreadsheetApp.openById(CONFIG.idLibroDestino);
+    let sheet = ss.getSheetByName(CONFIG.nombreHojaDestino);
+    if (!sheet) sheet = ss.insertSheet(CONFIG.nombreHojaDestino);
+    
+    sheet.clear();
+    sheet.getRange(1, 1, 1, cabeceras.length).setValues([cabeceras]).setFontWeight('bold');
+    
+    if (datosPrueba.length > 0) {
+      sheet.getRange(2, 1, datosPrueba.length, cabeceras.length).setValues(datosPrueba);
+    }
+    
+    sheet.setFrozenRows(1);
+    
+    console.log(`\n✅ Prueba exitosa: ${datosPrueba.length} filas escritas`);
+    
+  } catch (error) {
+    console.error('❌ Error:', error.message);
+  }
+}
+
+function limpiarDestino() {
+  try {
+    const ss = SpreadsheetApp.openById(CONFIG.idLibroDestino);
+    const sheet = ss.getSheetByName(CONFIG.nombreHojaDestino);
+    
+    if (sheet) {
+      sheet.clear();
+      console.log(`✅ Hoja "${CONFIG.nombreHojaDestino}" limpiada`);
+    } else {
+      console.log(`⚠️ Hoja "${CONFIG.nombreHojaDestino}" no encontrada`);
+    }
+  } catch (error) {
+    console.error('❌ Error:', error);
+  }
+}
+
+function parseCSVCompleto(csvContent) {
+  const filas = [];
+  let filaActual = [];
+  let valorActual = '';
+  let dentroComillas = false;
+  let comillaAnterior = false;
+  
+  for (let i = 0; i < csvContent.length; i++) {
+    const c = csvContent[i];
+    const sig = i < csvContent.length - 1 ? csvContent[i + 1] : '';
+    
+    if (dentroComillas) {
+      if (c === '"') {
+        if (sig === '"') {
+          valorActual += '"';
+          i++;
+          comillaAnterior = false;
+        } else {
+          dentroComillas = false;
+          comillaAnterior = true;
+        }
+      } else {
+        valorActual += c;
+        comillaAnterior = false;
+      }
+    } else {
+      if (c === '"' && (valorActual === '' || comillaAnterior)) {
+        dentroComillas = true;
+        comillaAnterior = false;
+      } else if (c === ',') {
+        filaActual.push(valorActual);
+        valorActual = '';
+        comillaAnterior = false;
+      } else if (c === '\n' || c === '\r') {
+        if (c === '\r' && sig === '\n') i++;
+        filaActual.push(valorActual);
+        filas.push(filaActual);
+        filaActual = [];
+        valorActual = '';
+        dentroComillas = false;
+        comillaAnterior = false;
+      } else {
+        valorActual += c;
+        comillaAnterior = false;
+      }
+    }
+  }
+  
+  if (valorActual !== '' || filaActual.length > 0) {
+    filaActual.push(valorActual);
+    filas.push(filaActual);
+  }
+  
+  return filas;
+}
+
+function onOpen() {
+  const ui = SpreadsheetApp.getUi();
+  ui.createMenu('📊 CSV DESDE FILA 9000')
+    .addItem('🚀 Importar desde fila 9000', 'importarDatosCSV')
+    .addItem('🔍 Analizar estructura', 'analizarEstructura')
+    .addItem('🧪 Importar prueba (100 filas)', 'importarPrueba')
+    .addItem('🧹 Limpiar hoja destino', 'limpiarDestino')
+    .addToUi();
+}
